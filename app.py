@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from urllib.parse import urljoin, urlparse
 
@@ -159,11 +159,45 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def dashboard():
         client = supabase_for(session["access_token"])
-        stats = {}
-        for table, key in [("subjects", "subjects"), ("tasks", "tasks"), ("examinations", "examinations"), ("assessments", "assessments")]:
-            stats[key] = len(client.table(table).select("id").execute().data)
-        tasks = client.table("tasks").select("*").order("due_date").limit(5).execute().data
-        return render_template("dashboard.html", stats=stats, tasks=tasks)
+        today = date.today()
+        subjects = client.table("subjects").select("id,name,code").order("name").execute().data
+        all_tasks = client.table("tasks").select("*").execute().data
+        exams = client.table("examinations").select("*").execute().data
+        assessments = client.table("assessments").select("*").execute().data
+        activities = client.table("activity_history").select("*").order("created_at", desc=True).limit(5).execute().data
+
+        pending = [task for task in all_tasks if task.get("status") == "pending"]
+        completed = [task for task in all_tasks if task.get("status") == "completed"]
+        overdue = [task for task in all_tasks if task.get("due_date") and task["due_date"] < today.isoformat() and task.get("status") != "completed"]
+        upcoming_exams = [exam for exam in exams if exam.get("exam_date") and exam["exam_date"] >= today.isoformat()]
+        weighted_total = sum(float(row["score"]) / float(row["max_score"]) * float(row["weight"]) for row in assessments if row.get("max_score"))
+        total_weight = sum(float(row["weight"]) for row in assessments)
+
+        weekly = []
+        for offset in range(7):
+            day = today + timedelta(days=offset)
+            count = sum(1 for task in all_tasks if task.get("due_date") == day.isoformat() and task.get("status") != "completed")
+            weekly.append({"label": day.strftime("%a"), "day": day.strftime("%d"), "count": count})
+        max_daily = max([point["count"] for point in weekly] + [1])
+
+        performance = []
+        for subject in subjects:
+            rows = [row for row in assessments if row.get("subject_id") == subject["id"] and row.get("max_score") and float(row["weight"]) > 0]
+            subject_weight = sum(float(row["weight"]) for row in rows)
+            average = sum(float(row["score"]) / float(row["max_score"]) * float(row["weight"]) for row in rows) / subject_weight * 100 if subject_weight else None
+            if average is not None:
+                performance.append({"name": subject["code"], "average": round(average, 1)})
+
+        stats = {
+            "subjects": len(subjects), "tasks": len(all_tasks), "pending": len(pending),
+            "completed": len(completed), "overdue": len(overdue), "upcoming_exams": len(upcoming_exams),
+            "average": round(weighted_total / total_weight * 100, 1) if total_weight else None,
+            "completion_rate": round(len(completed) / len(all_tasks) * 100) if all_tasks else 0,
+        }
+        upcoming_tasks = sorted([task for task in all_tasks if task.get("status") != "completed" and task.get("due_date")], key=lambda task: task["due_date"])[:6]
+        greeting_name = (getattr(g.user, "email", "") or "student").split("@", 1)[0].replace(".", " ").replace("_", " ").title()
+        return render_template("dashboard.html", stats=stats, tasks=upcoming_tasks, weekly=weekly, max_daily=max_daily,
+                               performance=performance, activities=activities, greeting_name=greeting_name, today=today)
 
     TABLES = {"tasks": "tasks", "subjects": "subjects", "examinations": "examinations", "assessments": "assessments"}
     FIELDS = {
@@ -186,9 +220,10 @@ def create_app(test_config: dict | None = None) -> Flask:
             if module == "assessments":
                 for field in ("score", "max_score", "weight"):
                     data[field] = float(data[field])
-            result = client.table(TABLES[module]).insert(data).execute()
-            client.table("activity_history").insert({"action": f"Created {module[:-1] if module.endswith('s') else module}", "details": data.get("title") or data.get("name") or "New record"}).execute()
-            flash("Record added.", "success")
+            client.table(TABLES[module]).insert(data).execute()
+            is_completed_task = module == "tasks" and data.get("status") == "completed"
+            client.table("activity_history").insert({"user_id": str(g.user.id), "action": "Completed task" if is_completed_task else f"Created {module[:-1] if module.endswith('s') else module}", "details": data.get("title") or data.get("name") or "New record"}).execute()
+            flash("Task completed." if is_completed_task else "Record added.", "success")
             return redirect(url_for("module_page", module=module))
         records = client.table(TABLES[module]).select("*").order("created_at", desc=True).execute().data
         subjects = client.table("subjects").select("id,name,code").execute().data if module in {"tasks", "examinations", "assessments"} else []
@@ -216,8 +251,12 @@ def create_app(test_config: dict | None = None) -> Flask:
             if module == "assessments":
                 for field in ("score", "max_score", "weight"):
                     data[field] = float(data[field])
+            previous = client.table(TABLES[module]).select("status,title").eq("id", record_id).single().execute().data if module == "tasks" else None
             client.table(TABLES[module]).update(data).eq("id", record_id).execute()
-            flash("Record updated.", "success")
+            completed_now = module == "tasks" and previous.get("status") != "completed" and data.get("status") == "completed"
+            if completed_now:
+                client.table("activity_history").insert({"user_id": str(g.user.id), "action": "Completed task", "details": previous.get("title") or "Task"}).execute()
+            flash("Task completed." if completed_now else "Record updated.", "success")
             return redirect(url_for("module_page", module=module))
         record = client.table(TABLES[module]).select("*").eq("id", record_id).single().execute().data
         subjects = client.table("subjects").select("id,name,code").execute().data if module in {"tasks", "examinations", "assessments"} else []
@@ -236,7 +275,25 @@ def create_app(test_config: dict | None = None) -> Flask:
         assessments = client.table("assessments").select("*").execute().data
         total = sum(float(a["score"]) / float(a["max_score"]) * float(a["weight"]) for a in assessments if a.get("max_score"))
         weight = sum(float(a["weight"]) for a in assessments)
-        return render_template("reports.html", average=round(total / weight, 2) if weight else 0, assessments=assessments)
+        return render_template("reports.html", average=round(total / weight * 100, 2) if weight else 0, assessments=assessments)
+
+    @app.get("/analytics")
+    @login_required
+    def analytics():
+        client = supabase_for(session["access_token"])
+        tasks = client.table("tasks").select("status,due_date").execute().data
+        assessments = client.table("assessments").select("subject_id,score,max_score,weight").execute().data
+        subjects = client.table("subjects").select("id,name,code").order("name").execute().data
+        now = date.today().isoformat()
+        task_summary = {status: sum(1 for task in tasks if task.get("status") == status) for status in ("pending", "in progress", "completed")}
+        task_summary["overdue"] = sum(1 for task in tasks if task.get("due_date") and task["due_date"] < now and task.get("status") != "completed")
+        performance = []
+        for subject in subjects:
+            rows = [row for row in assessments if row.get("subject_id") == subject["id"] and row.get("max_score") and float(row["weight"]) > 0]
+            weight = sum(float(row["weight"]) for row in rows)
+            average = sum(float(row["score"]) / float(row["max_score"]) * float(row["weight"]) for row in rows) / weight * 100 if weight else None
+            performance.append({"name": subject["name"], "code": subject["code"], "average": round(average, 1) if average is not None else None})
+        return render_template("analytics.html", task_summary=task_summary, total_tasks=len(tasks), performance=performance)
 
     @app.route("/settings", methods=["GET", "POST"])
     @login_required
@@ -276,7 +333,11 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.errorhandler(404)
     def not_found(_error):
-        return render_template("error.html", code=404, message="We couldn’t find that page."), 404
+        return render_template("error.html", code=404, message="The page you’re looking for has skipped class."), 404
+
+    @app.errorhandler(500)
+    def server_error(_error):
+        return render_template("error.html", code=500, message="Even the server has deadlines."), 500
 
     return app
 
