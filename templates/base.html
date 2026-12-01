@@ -4,9 +4,9 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#101116">
   <title>{% block title %}404 — Student Survival System{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='dark-20261201') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='sound-20261201') }}">
 </head>
-<body class="{% if current_user %}authenticated{% else %}public-site{% endif %}">
+<body class="{% if current_user %}authenticated{% else %}public-site{% endif %}" data-user-id="{{ current_user.id if current_user else '' }}" data-sound-preferences-saved="{{ 'true' if sound_preferences_saved else 'false' }}" data-sound-preferences='{{ sound_preferences|tojson }}' data-sound-event="{{ sound_event }}">
 {% from '_icons.html' import icon %}
 {% if current_user %}
 <div class="app-shell" id="appShell">
@@ -53,12 +53,13 @@
     {% with messages=get_flashed_messages(with_categories=true) %}{% if messages %}<div class="toast-stack" aria-live="polite">{% for category,message in messages %}<div class="toast toast-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ icon('check' if category == 'success' else 'alert',17) }}<span {% if message == 'Task completed.' %}data-message="task_completed"{% endif %}>{{ message }}</span><button type="button" class="toast-close" aria-label="Dismiss">{{ icon('close',15) }}</button></div>{% endfor %}</div>{% endif %}{% endwith %}
     <main class="main-content">
 {% else %}
-<header class="public-topbar"><div class="public-brand"><span class="brand-mark" data-easter-egg role="button" tabindex="0" aria-label="404 hidden surprise">404</span><a href="{{ url_for('home') }}"><strong>Student Survival</strong><small>ACADEMIC LIFE, LESS CHAOTIC</small></a></div><nav class="public-nav"><a href="{{ url_for('features') }}">Features</a><a href="{{ url_for('about') }}">About</a><a href="{{ url_for('privacy') }}">Privacy</a><a class="public-login" href="{{ url_for('login') }}">Log in</a><a class="button button-primary button-sm" href="{{ url_for('register') }}">Create account {{ icon('arrow',15) }}</a></nav></header>
+<header class="public-topbar"><div class="public-brand"><span class="brand-mark" data-easter-egg role="button" tabindex="0" aria-label="404 hidden surprise">404</span><a href="{{ url_for('home') }}"><strong>Student Survival</strong><small>ACADEMIC LIFE, LESS CHAOTIC</small></a></div><nav class="public-nav"><a href="{{ url_for('features') }}">Features</a><a href="{{ url_for('about') }}">About</a><a href="{{ url_for('privacy') }}">Privacy</a><a class="public-login" href="{{ url_for('login') }}">Log in</a><button class="button button-quiet button-sm sound-quick-toggle" type="button" data-sound-master-toggle aria-pressed="false">{{ icon('volume',14) }}<span data-sound-toggle-label>Sound off</span></button><a class="button button-primary button-sm" href="{{ url_for('register') }}">Create account {{ icon('arrow',15) }}</a></nav></header>
 {% with messages=get_flashed_messages(with_categories=true) %}{% if messages %}<div class="toast-stack public-toast" aria-live="polite">{% for category,message in messages %}<div class="toast toast-{{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ icon('check' if category == 'success' else 'alert',17) }}<span>{{ message }}</span><button type="button" class="toast-close" aria-label="Dismiss">{{ icon('close',15) }}</button></div>{% endfor %}</div>{% endif %}{% endwith %}
 <main class="public-main">
 {% endif %}
 {% block content %}{% endblock %}
 {% if current_user %}</main><footer class="app-footer"><span>404 · Student Survival System</span><span>Organize now. Panic less later.</span></footer></div></div>{% else %}</main><footer class="public-footer"><a class="footer-brand" href="{{ url_for('home') }}"><span class="brand-mark static">404</span><strong>Student Survival</strong></a><span>Deadlines are temporary. Better planning helps.</span><nav><a href="{{ url_for('privacy') }}">Privacy</a><a href="{{ url_for('contact') }}">Project info</a></nav></footer>{% endif %}
-<script src="{{ url_for('static', filename='js/app.js', v='dark-20261201') }}" defer></script>
+<script src="{{ url_for('static', filename='js/sound.js', v='sound-20261201') }}" defer></script>
+<script src="{{ url_for('static', filename='js/app.js', v='sound-20261201') }}" defer></script>
 <script src="{{ url_for('static', filename='js/messages.js', v='dark-20261201') }}" defer></script>
 </body></html>

@@ -14,6 +14,14 @@ from supabase import Client, create_client
 
 csrf = CSRFProtect()
 
+DEFAULT_SOUND_PREFERENCES = {
+    "enabled": False,
+    "volume": 0.35,
+    "ui_clicks": True,
+    "auth_sounds": True,
+    "meme_mode": False,
+}
+
 
 def supabase_for(token: str | None = None) -> Client:
     supabase_url = os.getenv("SUPABASE_URL")
@@ -65,6 +73,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             g.user = supabase_for(token).auth.get_user(token).user
         except Exception:
             session.clear()
+            session["sound_event"] = "session-expired"
+            flash("Your session expired. Please sign in again.", "info")
 
     def login_required(view):
         @wraps(view)
@@ -109,17 +119,22 @@ def create_app(test_config: dict | None = None) -> Flask:
         if request.method == "POST":
             email, password = request.form.get("email", "").strip(), request.form.get("password", "")
             if len(password) < 10:
+                session["sound_event"] = "register-warning"
                 flash("Use a password with at least 10 characters.", "error")
             else:
                 try:
                     result = supabase_for().auth.sign_up({"email": email, "password": password})
                     if result.session:
                         session.update(access_token=result.session.access_token, refresh_token=result.session.refresh_token)
+                        session["sound_event"] = "register-success"
+                        flash("Account created. Welcome to 404!", "success")
                         return redirect(url_for("dashboard"))
+                    session["sound_event"] = "register-success"
                     flash("Check your email to confirm your account, then sign in.", "success")
                     return redirect(url_for("login"))
                 except Exception as exc:
                     app.logger.warning("Supabase registration failed (%s)", type(exc).__name__)
+                    session["sound_event"] = "register-error"
                     flash("Registration could not be completed. Check your details and try again.", "error")
         return render_template("auth.html", mode="register", next=safe_next(request.args.get("next")))
 
@@ -133,9 +148,12 @@ def create_app(test_config: dict | None = None) -> Flask:
                 session.clear()
                 session.permanent = True
                 session.update(access_token=result.session.access_token, refresh_token=result.session.refresh_token)
+                session["sound_event"] = "login-success"
+                flash("Welcome back.", "success")
                 return redirect(next_url or url_for("dashboard"))
             except Exception as exc:
                 app.logger.warning("Supabase login failed (%s)", type(exc).__name__)
+                session["sound_event"] = "login-error"
                 flash("Email or password was not accepted.", "error")
         return render_template("auth.html", mode="login", next=next_url)
 
@@ -153,7 +171,24 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.context_processor
     def inject_user():
-        return {"current_user": g.get("user"), "is_evaluator": evaluator()}
+        user = g.get("user")
+        metadata = getattr(user, "user_metadata", None) or {}
+        saved = metadata.get("sound_preferences", {}) if isinstance(metadata, dict) else {}
+        stored = saved if isinstance(saved, dict) else {}
+        preferences = {key: stored.get(key, default) for key, default in DEFAULT_SOUND_PREFERENCES.items()}
+        try:
+            preferences["volume"] = min(1.0, max(0.0, float(preferences["volume"])))
+        except (TypeError, ValueError):
+            preferences["volume"] = DEFAULT_SOUND_PREFERENCES["volume"]
+        for key in ("enabled", "ui_clicks", "auth_sounds", "meme_mode"):
+            preferences[key] = preferences[key] is True
+        return {
+            "current_user": user,
+            "is_evaluator": evaluator(),
+            "sound_preferences": preferences,
+            "sound_preferences_saved": isinstance(saved, dict) and bool(saved),
+            "sound_event": session.pop("sound_event", ""),
+        }
 
     @app.get("/dashboard")
     @login_required
@@ -223,6 +258,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             client.table(TABLES[module]).insert(data).execute()
             is_completed_task = module == "tasks" and data.get("status") == "completed"
             client.table("activity_history").insert({"user_id": str(g.user.id), "action": "Completed task" if is_completed_task else f"Created {module[:-1] if module.endswith('s') else module}", "details": data.get("title") or data.get("name") or "New record"}).execute()
+            if is_completed_task:
+                session["sound_event"] = "task-completed"
             flash("Task completed." if is_completed_task else "Record added.", "success")
             return redirect(url_for("module_page", module=module))
         records = client.table(TABLES[module]).select("*").order("created_at", desc=True).execute().data
@@ -235,6 +272,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         if module not in TABLES:
             abort(404)
         supabase_for(session["access_token"]).table(TABLES[module]).delete().eq("id", record_id).execute()
+        if module == "tasks":
+            session["sound_event"] = "task-deleted"
         flash("Record deleted.", "success")
         return redirect(url_for("module_page", module=module))
 
@@ -256,6 +295,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             completed_now = module == "tasks" and previous.get("status") != "completed" and data.get("status") == "completed"
             if completed_now:
                 client.table("activity_history").insert({"user_id": str(g.user.id), "action": "Completed task", "details": previous.get("title") or "Task"}).execute()
+                session["sound_event"] = "task-completed"
             flash("Task completed." if completed_now else "Record updated.", "success")
             return redirect(url_for("module_page", module=module))
         record = client.table(TABLES[module]).select("*").eq("id", record_id).single().execute().data
@@ -299,6 +339,25 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def settings():
         if request.method == "POST":
+            if request.form.get("settings_section") == "sounds":
+                if request.form.get("reset_sounds") == "1":
+                    preferences = dict(DEFAULT_SOUND_PREFERENCES)
+                else:
+                    try:
+                        volume = float(request.form.get("sound_volume", DEFAULT_SOUND_PREFERENCES["volume"]))
+                    except ValueError:
+                        volume = DEFAULT_SOUND_PREFERENCES["volume"]
+                    preferences = {
+                        "enabled": request.form.get("sound_enabled") == "on",
+                        "volume": round(min(1.0, max(0.0, volume)), 2),
+                        "ui_clicks": request.form.get("sound_ui_clicks") == "on",
+                        "auth_sounds": request.form.get("sound_auth") == "on",
+                        "meme_mode": request.form.get("sound_meme_mode") == "on",
+                    }
+                supabase_for(session["access_token"]).auth.update_user({"data": {"sound_preferences": preferences}})
+                session["sound_event"] = "settings-saved"
+                flash("Sound preferences saved.", "success")
+                return redirect(url_for("settings"))
             name = request.form.get("display_name", "").strip()
             if name:
                 supabase_for(session["access_token"]).table("profiles").upsert({"display_name": name}).execute()
