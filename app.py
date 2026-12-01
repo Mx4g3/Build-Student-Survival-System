@@ -16,7 +16,11 @@ csrf = CSRFProtect()
 
 
 def supabase_for(token: str | None = None) -> Client:
-    client = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_ANON_KEY"])
+    supabase_url = os.getenv("SUPABASE_URL")
+    supabase_key = os.getenv("SUPABASE_ANON_KEY") or os.getenv("SUPABASE_PUBLISHABLE_KEY")
+    if not supabase_url or not supabase_key:
+        raise RuntimeError("SUPABASE_URL and SUPABASE_ANON_KEY or SUPABASE_PUBLISHABLE_KEY must be set")
+    client = create_client(supabase_url, supabase_key)
     if token:
         auth_session = client.auth.set_session(token, session.get("refresh_token", ""))
         if auth_session and auth_session.session:
@@ -114,7 +118,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                         return redirect(url_for("dashboard"))
                     flash("Check your email to confirm your account, then sign in.", "success")
                     return redirect(url_for("login"))
-                except Exception:
+                except Exception as exc:
+                    app.logger.warning("Supabase registration failed (%s)", type(exc).__name__)
                     flash("Registration could not be completed. Check your details and try again.", "error")
         return render_template("auth.html", mode="register", next=safe_next(request.args.get("next")))
 
@@ -129,7 +134,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                 session.permanent = True
                 session.update(access_token=result.session.access_token, refresh_token=result.session.refresh_token)
                 return redirect(next_url or url_for("dashboard"))
-            except Exception:
+            except Exception as exc:
+                app.logger.warning("Supabase login failed (%s)", type(exc).__name__)
                 flash("Email or password was not accepted.", "error")
         return render_template("auth.html", mode="login", next=next_url)
 
